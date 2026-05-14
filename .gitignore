@@ -1,0 +1,24 @@
+.DS_Store
+.claude/
+CLAUDE.local.md
+QUESTIONS.md
+ISSUES.md
+ROADMAP.md
+
+# Xcode
+*.xcodeproj/
+xcuserdata/
+*.xcuserstate
+DerivedData/
+build/
+.build/
+.swiftpm/
+
+# SwiftPM
+Packages/
+Package.resolved
+*.xcworkspace/contents.xcworkspacedata
+
+# IDE
+.vscode/
+.idea/

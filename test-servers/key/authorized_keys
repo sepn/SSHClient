@@ -1,0 +1,2 @@
+ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBJdR7bN9oqlHgBiDeFJ64iqNTPDar83cffnEw0CXLGvfrohk80piuGZfKFxUAlS/65awn5jxZtTKHvpOcVAFsdI= ios-ssh-client-test-only
+ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIIjKdjW+KXVFd0xd2hl/+ujewyOPy11hcMta5TaGwzVq ios-ssh-client-ed25519-test

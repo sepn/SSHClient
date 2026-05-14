@@ -1,0 +1,115 @@
+name: SSHClient
+options:
+  bundleIdPrefix: com.twilightmedia
+  deploymentTarget:
+    iOS: "16.0"
+  createIntermediateGroups: true
+
+packages:
+  swift-nio-ssh:
+    url: https://github.com/apple/swift-nio-ssh
+    from: 0.11.0
+
+targets:
+  SSHClient:
+    type: application
+    platform: iOS
+    sources:
+      - path: SSHClient
+    info:
+      path: SSHClient/Info.plist
+      properties:
+        CFBundleShortVersionString: "1.0"
+        CFBundleVersion: "3"
+        UILaunchScreen: {}
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: YES
+        UISupportedInterfaceOrientations~iphone:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        UISupportedInterfaceOrientations~ipad:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationPortraitUpsideDown
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        # Make the app's Documents folder visible to the Files app so users can
+        # drop in private keys etc.
+        UIFileSharingEnabled: YES
+        LSSupportsOpeningDocumentsInPlace: YES
+        # Encryption export compliance. SSHClient uses standard SSH crypto via
+        # swift-nio-ssh + swift-crypto, but the app qualifies for the TSU
+        # mass-market exemption under EAR §740.13(e): publicly available,
+        # open-source, using only publicly available crypto algorithms — no
+        # proprietary, no novel implementations. That exemption excuses us from
+        # the filing/documentation requirement, which is what Apple's
+        # "non-exempt encryption" flag really gates. So this is NO. (Setting
+        # YES funnels App Store Connect into the ASCR/ERN documentation flow,
+        # which is the heavy path for non-exempt apps.)
+        ITSAppUsesNonExemptEncryption: NO
+        # iOS 14+ gates connections to LAN IPs (192.168/*, 10/*, 172.16-31/*)
+        # behind a permission prompt. Without this key the prompt never
+        # appears and the connection silently fails — anyone SSHing to their
+        # home network on a real device would just see a connect failure.
+        NSLocalNetworkUsageDescription: SSHClient connects to SSH servers on your local network when you point it at a LAN address.
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.twilightmedia.SSHClient
+        TARGETED_DEVICE_FAMILY: "1,2"
+        SWIFT_VERSION: "5.0"
+        SWIFT_STRICT_CONCURRENCY: minimal
+        SWIFT_UPCOMING_FEATURE_STRICT_CONCURRENCY: NO
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        DEVELOPMENT_TEAM: TW2BXYNT25
+        CODE_SIGN_STYLE: Automatic
+        CODE_SIGN_IDENTITY: "Apple Development"
+    dependencies:
+      - package: swift-nio-ssh
+        product: NIOSSH
+
+  SSHClientTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: SSHClientTests
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.twilightmedia.SSHClientTests
+        SWIFT_VERSION: "5.0"
+        GENERATE_INFOPLIST_FILE: YES
+        DEVELOPMENT_TEAM: TW2BXYNT25
+        CODE_SIGN_STYLE: Automatic
+    dependencies:
+      - target: SSHClient
+
+  SSHClientIntegrationTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: SSHClientIntegrationTests
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.twilightmedia.SSHClientIntegrationTests
+        SWIFT_VERSION: "5.0"
+        GENERATE_INFOPLIST_FILE: YES
+        DEVELOPMENT_TEAM: TW2BXYNT25
+        CODE_SIGN_STYLE: Automatic
+    dependencies:
+      - target: SSHClient
+
+schemes:
+  SSHClient:
+    build:
+      targets:
+        SSHClient: all
+        SSHClientTests: [test]
+        SSHClientIntegrationTests: [test]
+    test:
+      targets:
+        - SSHClientTests
+        - SSHClientIntegrationTests
+      gatherCoverageData: false
+    run:
+      config: Debug
+    archive:
+      config: Release

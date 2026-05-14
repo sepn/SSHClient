@@ -1,0 +1,29 @@
+SSHClient
+Copyright 2026 Sep
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+This product bundles the following third-party software, each
+distributed under its own license:
+
+  * xterm.js — https://github.com/xtermjs/xterm.js
+    Copyright (c) 2017-2024 The xterm.js authors
+    Copyright (c) 2014-2017 SourceLair Private Company
+    Copyright (c) 2012-2013 Christopher Jeffrey
+    Licensed under the MIT License (see SSHClient/SSHClient/WebTerm/LICENSE-xterm.txt)
+
+  * swift-nio-ssh — https://github.com/apple/swift-nio-ssh
+    Copyright (c) Apple Inc. and the SwiftNIO project authors
+    Licensed under the Apache License, Version 2.0
+
+  * swift-nio — https://github.com/apple/swift-nio
+    Copyright (c) Apple Inc. and the SwiftNIO project authors
+    Licensed under the Apache License, Version 2.0
+
+  * swift-crypto — https://github.com/apple/swift-crypto
+    Copyright (c) Apple Inc. and the SwiftCrypto project authors
+    Licensed under the Apache License, Version 2.0

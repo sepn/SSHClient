@@ -1,0 +1,12 @@
+services:
+  ssh-password:
+    build: ./password
+    container_name: ssh-password
+    ports:
+      - "2222:22"
+
+  ssh-key:
+    build: ./key
+    container_name: ssh-key
+    ports:
+      - "2223:22"

@@ -1,0 +1,430 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<link rel="stylesheet" href="xterm.css">
+<style>
+  html, body {
+    margin: 0;
+    padding: 0;
+    width: 100%;
+    height: 100%;
+    background: #000;
+    overflow: hidden;
+    -webkit-user-select: none;
+    user-select: none;
+  }
+  #host {
+    position: absolute;
+    inset: 0;
+  }
+  /* Per-window terminal container. Only one is visible at a time;
+     inactive ones are display:none so they don't get sized/laid-out. */
+  .term-container {
+    position: absolute;
+    inset: 0;
+    display: none;
+  }
+  .term-container.active { display: block; }
+  /* xterm renders its own selection overlay on top of the canvas, so
+     OS-level selectability buys us nothing here — it just gives iOS's
+     native text-selection long-press recognizer (and its
+     Copy/Look-Up/Share callout) something to bind to, which competes
+     with the Swift-side UILongPressGestureRecognizer we use to drive
+     touch selection. user-select:none + touch-callout:none keeps the
+     gesture ours. */
+  .xterm-viewport, .xterm-screen {
+    -webkit-user-select: none;
+    user-select: none;
+    -webkit-touch-callout: none;
+  }
+</style>
+</head>
+<body>
+<div id="host"></div>
+<script src="xterm.js"></script>
+<script src="xterm-addon-fit.js"></script>
+<script src="xterm-addon-unicode11.js"></script>
+<script src="xterm-addon-web-links.js"></script>
+<script src="xterm-addon-search.js"></script>
+<script>
+(function() {
+  // Map<windowID, { term, container, fit }>. One xterm.js instance per
+  // tmux window so scrollback survives switching. Shell-mode connections
+  // (no tmux) use the sentinel id "__shell" with a single entry.
+  const terms = new Map();
+  let activeId = null;
+  const host = document.getElementById('host');
+
+  function post(msg) {
+    if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.term) {
+      window.webkit.messageHandlers.term.postMessage(msg);
+    }
+  }
+
+  function b64FromString(s) {
+    const bytes = new TextEncoder().encode(s);
+    let bin = '';
+    for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+    return btoa(bin);
+  }
+
+  // iOS's emoji panel emits PUA-mapped legacy variants as sidecar codepoints
+  // (e.g. U+F602 alongside U+1F602 for 😂). PUA glyphs are tofu in any font.
+  function isPUA(cp) {
+    return (cp >= 0xE000   && cp <= 0xF8FF)
+        || (cp >= 0xF0000  && cp <= 0xFFFFD)
+        || (cp >= 0x100000 && cp <= 0x10FFFD);
+  }
+  function stripPUA(s) {
+    let out = '';
+    for (const ch of s) if (!isPUA(ch.codePointAt(0))) out += ch;
+    return out;
+  }
+
+  function disableSmartInput(root) {
+    const tas = root.querySelectorAll('textarea');
+    tas.forEach(ta => {
+      ta.setAttribute('autocomplete', 'off');
+      ta.setAttribute('autocorrect', 'off');
+      ta.setAttribute('autocapitalize', 'off');
+      ta.setAttribute('spellcheck', 'false');
+      ta.setAttribute('inputmode', 'text');
+    });
+  }
+  // xterm.js can recreate its textarea on focus changes; keep re-applying.
+  new MutationObserver(() => disableSmartInput(document.body))
+    .observe(document.body, { childList: true, subtree: true });
+
+  function createTerm(id) {
+    const container = document.createElement('div');
+    container.className = 'term-container';
+    container.dataset.windowId = id;
+    host.appendChild(container);
+
+    const term = new Terminal({
+      fontFamily: 'Menlo, "Apple Color Emoji", monospace',
+      fontSize: 12,
+      theme: { background: '#000000', foreground: '#e0e0e0' },
+      cursorBlink: true,
+      scrollback: 5000,
+      convertEol: false,
+      allowProposedApi: true,
+    });
+    const fit = new FitAddon.FitAddon();
+    term.loadAddon(fit);
+    // Unicode 11 width data — bash/readline accounting expects emoji at width 2;
+    // xterm's default 6.0 tables count them as 1 and the cursor drifts.
+    const unicode11 = new Unicode11Addon.Unicode11Addon();
+    term.loadAddon(unicode11);
+    // Tappable URLs. Default handler calls window.open(), which a WKWebView
+    // loadFileURL host intercepts awkwardly — route through Swift instead so
+    // links open in the user's default browser via UIApplication.shared.open.
+    const webLinks = new WebLinksAddon.WebLinksAddon((event, uri) => {
+      post({ op: 'openURL', url: uri });
+    });
+    term.loadAddon(webLinks);
+    // Scrollback search. Decorations highlight matches in the buffer + overview
+    // ruler. Active match gets a contrasting fill so prev/next is visible.
+    const search = new SearchAddon.SearchAddon();
+    term.loadAddon(search);
+    term.open(container);
+    term.unicode.activeVersion = '11';
+
+    term.onData(d => {
+      const cleaned = stripPUA(d);
+      if (!cleaned) return;
+      // Input is always from the active terminal — no need to tag with id.
+      post({ op: 'data', d: b64FromString(cleaned) });
+    });
+    term.onBinary(d => {
+      let bin = '';
+      for (let i = 0; i < d.length; i++) bin += String.fromCharCode(d.charCodeAt(i) & 0xff);
+      post({ op: 'data', d: btoa(bin) });
+    });
+    // Only the active terminal's resize matters for the SSH/tmux window
+    // size — inactive terminals get refit lazily on attach, but we don't
+    // ping Swift about their size.
+    term.onResize(({ cols, rows }) => {
+      if (id === activeId) post({ op: 'resize', cols, rows });
+    });
+    // Selection drives the "Copy" affordance in the SwiftUI toolbar. Only
+    // notify for the active terminal — inactive ones can't be interacted
+    // with anyway. selectionGeom carries the visible-rect coords of each
+    // selection endpoint so Swift can draw drag handles.
+    term.onSelectionChange(() => {
+      if (id !== activeId) return;
+      post({ op: 'selection', text: term.getSelection() });
+      __emitSelectionGeom();
+    });
+
+    disableSmartInput(container);
+    return { term, container, fit, search };
+  }
+
+  function ensureTerm(id) {
+    let entry = terms.get(id);
+    if (!entry) {
+      entry = createTerm(id);
+      terms.set(id, entry);
+    }
+    return entry;
+  }
+
+  function fitSafe(entry) {
+    try { entry.fit.fit(); } catch (e) {}
+  }
+
+  // Swift -> JS: attach (create-if-missing) and show a terminal for `id`.
+  // Lazy-resize: only the visible terminal is fit; inactive ones get refit
+  // when they become active.
+  window.__attachWindow = function(id) {
+    const entry = ensureTerm(id);
+    if (activeId === id) {
+      entry.term.focus();
+      return;
+    }
+    if (activeId != null) {
+      const prev = terms.get(activeId);
+      if (prev) prev.container.classList.remove('active');
+    }
+    entry.container.classList.add('active');
+    activeId = id;
+    // rAF twice — WKWebView sometimes finalizes layout a frame late.
+    requestAnimationFrame(() => requestAnimationFrame(() => {
+      fitSafe(entry);
+      entry.term.focus();
+      post({ op: 'resize', cols: entry.term.cols, rows: entry.term.rows });
+      // Sync the Copy-affordance state with whatever the newly-active
+      // terminal currently has selected (often nothing).
+      post({ op: 'selection', text: entry.term.getSelection() });
+    }));
+  };
+
+  // Swift -> JS: write bytes (base64) into the terminal for `id`. If the
+  // terminal hasn't been created yet (rare — bytes arriving before attach),
+  // create it silently so we don't drop output.
+  window.__feedWindow = function(id, b64) {
+    const entry = ensureTerm(id);
+    const bin = atob(b64);
+    const arr = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
+    entry.term.write(arr);
+  };
+
+  // Swift -> JS: destroy the terminal for `id`. Called when a tmux window
+  // is killed or the whole connection tears down.
+  window.__evictWindow = function(id) {
+    const entry = terms.get(id);
+    if (!entry) return;
+    try { entry.term.dispose(); } catch (e) {}
+    entry.container.remove();
+    terms.delete(id);
+    if (activeId === id) activeId = null;
+  };
+
+  window.__evictAll = function() {
+    for (const id of Array.from(terms.keys())) window.__evictWindow(id);
+  };
+
+  // Wipe the screen + scrollback for window `id`. Used before re-feeding a
+  // tmux `capture-pane` snapshot so the absolute-positioning escapes in the
+  // capture land on a clean buffer instead of stacking onto whatever was
+  // there from the previous attach to this window.
+  window.__resetWindow = function(id) {
+    const entry = terms.get(id);
+    if (!entry) return;
+    try { entry.term.reset(); } catch (e) {}
+  };
+
+  // Re-fit the active terminal on container resize (rotation, keyboard).
+  window.__resize = function() {
+    if (activeId == null) return;
+    const entry = terms.get(activeId);
+    if (entry) fitSafe(entry);
+  };
+
+  window.__focus = function() {
+    if (activeId == null) return;
+    const entry = terms.get(activeId);
+    if (entry) entry.term.focus();
+  };
+
+  // Match decorations — distinguishable on the default dark theme.
+  // `activeMatch*` is the currently-selected hit; the rest are passive
+  // highlights across the visible scrollback + overview ruler.
+  const searchDecorations = {
+    matchBackground: '#5a5a00',
+    matchBorder: '#888800',
+    matchOverviewRuler: '#888800',
+    activeMatchBackground: '#ffcc00',
+    activeMatchBorder: '#ffcc00',
+    activeMatchColorOverviewRuler: '#ffcc00',
+  };
+
+  // Swift -> JS: incremental / next / prev search in the active window's
+  // scrollback. Returns nothing; outcome is visual (decorations + viewport
+  // scroll). Empty query clears decorations.
+  window.__findNext = function(query, opts) {
+    if (activeId == null) return;
+    const entry = terms.get(activeId);
+    if (!entry || !entry.search) return;
+    if (!query) { try { entry.search.clearDecorations(); } catch (e) {} return; }
+    entry.search.findNext(query, Object.assign(
+      { decorations: searchDecorations, incremental: !!(opts && opts.incremental) },
+      opts || {}));
+  };
+  window.__findPrevious = function(query, opts) {
+    if (activeId == null) return;
+    const entry = terms.get(activeId);
+    if (!entry || !entry.search) return;
+    if (!query) { try { entry.search.clearDecorations(); } catch (e) {} return; }
+    entry.search.findPrevious(query, Object.assign(
+      { decorations: searchDecorations, incremental: !!(opts && opts.incremental) },
+      opts || {}));
+  };
+  window.__findClear = function() {
+    if (activeId == null) return;
+    const entry = terms.get(activeId);
+    if (!entry) return;
+    try { entry.search.clearDecorations(); } catch (e) {}
+    try { entry.term.clearSelection(); } catch (e) {}
+  };
+
+  // Swift -> JS: read the current selection of the active terminal and post
+  // it back as a `copy` message. Triggered when the user taps "Copy" in the
+  // toolbar; doing the round-trip (rather than caching on every
+  // onSelectionChange) avoids races with rapid selection changes.
+  window.__copySelection = function() {
+    if (activeId == null) return;
+    const entry = terms.get(activeId);
+    if (!entry) return;
+    const text = entry.term.getSelection();
+    if (text) post({ op: 'copy', text: text });
+  };
+
+  // Touch selection bridge driven by a Swift UILongPressGestureRecognizer on
+  // the WKWebView. Doing the long-press detection natively keeps the
+  // gesture out of the WebKit touch-event path entirely — synthesizing
+  // mouse events to xterm's SelectionService from a JS touch listener
+  // either lost to iOS's own text-selection recognizer or had xterm's
+  // synchronous refresh() interrupt WebKit's touch delivery mid-drag.
+  //
+  // Coords arrive in CSS pixels (UIKit points map 1:1 here — no WKWebView
+  // zoom in our config). We translate to xterm cell (col, abs-row) using
+  // the active window's .xterm-screen rect, then call term.select() which
+  // is safe outside a touch event handler. selectionStart anchors the
+  // run; extend recomputes the run length on every gesture .changed.
+  let __selAnchor = null;
+  function __cellFromActive(clientX, clientY) {
+    if (activeId == null) return null;
+    const entry = terms.get(activeId);
+    if (!entry) return null;
+    const screen = entry.container.querySelector('.xterm-screen');
+    if (!screen) return null;
+    const rect = screen.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return null;
+    const t = entry.term;
+    const cw = rect.width / t.cols;
+    const ch = rect.height / t.rows;
+    const col = Math.max(0, Math.min(t.cols - 1,
+      Math.floor((clientX - rect.left) / cw)));
+    const visualRow = Math.max(0, Math.min(t.rows - 1,
+      Math.floor((clientY - rect.top) / ch)));
+    return { col, row: t.buffer.active.viewportY + visualRow, term: t };
+  }
+  window.__beginSelection = function(x, y) {
+    const cell = __cellFromActive(x, y);
+    if (!cell) return;
+    __selAnchor = cell;
+    // Anchor the visual selection at the press point as immediate
+    // feedback — confirms the long-press was recognized. A release
+    // without dragging leaves this 1-cell selection; tapping elsewhere
+    // clears it.
+    cell.term.select(cell.col, cell.row, 1);
+  };
+  window.__extendSelection = function(x, y) {
+    if (!__selAnchor) return;
+    const cur = __cellFromActive(x, y);
+    if (!cur || cur.term !== __selAnchor.term) return;
+    const a = __selAnchor;
+    const aFirst = a.row < cur.row || (a.row === cur.row && a.col <= cur.col);
+    const s = aFirst ? a : cur;
+    const e = aFirst ? cur : a;
+    const length = (e.row - s.row) * a.term.cols + (e.col - s.col) + 1;
+    a.term.select(s.col, s.row, length);
+  };
+  window.__endSelection = function() {
+    __selAnchor = null;
+  };
+
+  // After every selection change, report the visible-rect coords of the
+  // start and end endpoints so Swift can position drag handles. We use
+  // xterm's IRange end-exclusive convention here: the end cell is the
+  // column AFTER the last selected cell, so its CSS-x is rect.left +
+  // end.x * cw, lined up with the right edge of the last cell.
+  function __emitSelectionGeom() {
+    if (activeId == null) return;
+    const entry = terms.get(activeId);
+    if (!entry) return;
+    const pos = entry.term.getSelectionPosition();
+    if (!pos) { post({ op: 'selectionGeom', visible: false }); return; }
+    const screen = entry.container.querySelector('.xterm-screen');
+    if (!screen) return;
+    const rect = screen.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return;
+    const t = entry.term;
+    const cw = rect.width / t.cols;
+    const ch = rect.height / t.rows;
+    const vy = t.buffer.active.viewportY;
+    const sVisualRow = pos.start.y - vy;
+    const eVisualRow = pos.end.y - vy;
+    // Either endpoint off the viewport: hide handles. (Scrollback search
+    // can leave us here.)
+    if (sVisualRow < 0 || sVisualRow >= t.rows ||
+        eVisualRow < 0 || eVisualRow >= t.rows) {
+      post({ op: 'selectionGeom', visible: false });
+      return;
+    }
+    post({
+      op: 'selectionGeom',
+      visible: true,
+      startCol: pos.start.x, startRow: pos.start.y,
+      endCol: pos.end.x, endRow: pos.end.y,
+      startX: rect.left + pos.start.x * cw,
+      startY: rect.top + sVisualRow * ch,
+      endX: rect.left + pos.end.x * cw,
+      endY: rect.top + (eVisualRow + 1) * ch,
+    });
+  }
+
+  // Swift -> JS: redraw the selection so that one endpoint is fixed at
+  // (fixedCol, fixedRow) and the other endpoint is the cell under
+  // (mobileX, mobileY). Used while the user drags one of the selection
+  // handles. Swift snapshots the *other* handle's cell once at .began
+  // and passes it on every .changed, so this function doesn't need to
+  // know which handle is moving — it just normalizes start/end.
+  window.__adjustSelectionTo = function(fixedCol, fixedRow, mobileX, mobileY) {
+    const cur = __cellFromActive(mobileX, mobileY);
+    if (!cur) return;
+    const t = cur.term;
+    const aFirst = fixedRow < cur.row || (fixedRow === cur.row && fixedCol <= cur.col);
+    const sCol = aFirst ? fixedCol : cur.col;
+    const sRow = aFirst ? fixedRow : cur.row;
+    const eCol = aFirst ? cur.col : fixedCol;
+    const eRow = aFirst ? cur.row : fixedRow;
+    const length = (eRow - sRow) * t.cols + (eCol - sCol) + 1;
+    t.select(sCol, sRow, length);
+  };
+
+  window.addEventListener('resize', () => window.__resize());
+
+  // Tell Swift we're alive. Swift decides which window id to attach.
+  requestAnimationFrame(() => requestAnimationFrame(() => {
+    post({ op: 'ready' });
+  }));
+})();
+</script>
+</body>
+</html>
